@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mobile Gesture Particles</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: sans-serif; }
+        canvas { display: block; }
+        /* Adjusted viewport size for better mobile screen visibility */
+        #video-container {
+            position: fixed; /* Use fixed for better mobile layout */
+            top: 10px;
+            left: 10px;
+            width: 160px; /* Low resolution for performance */
+            height: 120px;
+            z-index: 10;
+            border: 2px solid #00ffcc;
+            border-radius: 8px;
+            overflow: hidden;
+            opacity: 0.7;
+        }
+        #input_video {
+            width: 100%;
+            height: 100%;
+            transform: scaleX(-1); /* Mirror the webcam */
+            object-fit: cover;
+        }
+        #ui {
+            position: fixed; /* Use fixed for better mobile layout */
+            top: 10px;
+            right: 10px;
+            color: white;
+            background: rgba(0,0,0,0.7); /* Slightly darker background */
+            padding: 15px;
+            border-radius: 8px;
+            pointer-events: none;
+            font-size: 0.8rem; /* Smaller font for mobile */
+        }
+        h1 { margin: 0 0 10px 0; font-size: 1.1rem; color: #00ffcc; }
+        p { margin: 5px 0; font-size: 0.8rem; }
+        .highlight { color: #ff00ff; font-weight: bold; }
+
+        #permission-status {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: #fff;
+            background: rgba(255, 0, 0, 0.9);
+            padding: 20px;
+            border-radius: 10px;
+            text-align: center;
+            font-size: 1.2rem;
+            display: none; 
+            z-index: 1000;
+            max-width: 80%; /* Ensure it fits on smaller screens */
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+
+    <div id="video-container">
+        <video id="input_video" autoplay muted playsinline></video>
+    </div>
+
+    <div id="ui">
+        <h1>Particle Controller</h1>
+        <p>Current Shape: <span id="shape-name" class="highlight">Heart</span></p>
+        <p>🖐 <b>Open Hand:</b> Expand/Explode</p>
+        <p>✊ <b>Fist:</b> Condense/Slow</p>
+        <p>👌 <b>Pinch:</b> Change Shape</p>
+    </div>
+
+    <div id="permission-status">
+        <p>⚠️ **Awaiting Camera Permission** ⚠️</p>
+        <p>Please grant access to the camera to begin hand tracking.</p>
+    </div>
+
+    <script>
+        // --- 1. CONFIGURATION & STATE ---
+        const config = {
+            // Particle count can be slightly lower on mobile for better FPS
+            particleCount: 1500, 
+            baseSpeed: 0.2,
+            explodeSpeed: 0.8,
+            colorSpeed: 0.005
+        };
+
+        const state = {
+            handPosition: new THREE.Vector3(0, 0, 0),
+            isHandDetected: false,
+            gesture: 'open', 
+            pinchTriggered: false,
+            hue: 0,
+            currentShapeIndex: 0
+        };
+
+        // --- 2. TEXTURE GENERATORS (Procedural) ---
+        function createTexture(type) {
+            const canvas = document.createElement('canvas');
+            canvas.width = 64;
+            canvas.height = 64;
+            const ctx = canvas.getContext('2d');
+            const cx = 32, cy = 32;
+
+            ctx.fillStyle = '#FFFFFF';
+            
+            if (type === 'heart') {
+                ctx.beginPath();
+                ctx.moveTo(cx, cy + 20);
+                ctx.bezierCurveTo(cx, cy + 10, cx - 25, cy - 10, cx - 25, cy - 20);
+                ctx.bezierCurveTo(cx - 25, cy - 35, cx - 5, cy - 35, cx, cy - 15);
+                ctx.bezierCurveTo(cx + 5, cy - 35, cx + 25, cy - 35, cx + 25, cy - 20);
+                ctx.bezierCurveTo(cx + 25, cy - 10, cx, cy + 10, cx, cy + 20);
+                ctx.fill();
+            } else if (type === 'flower') {
+                for (let i = 0; i < 6; i++) {
+                    ctx.beginPath();
+                    const angle = (i * 60) * Math.PI / 180;
+                    const x = cx + Math.cos(angle) * 15;
+                    const y = cy + Math.sin(angle) * 15;
+                    ctx.arc(x, y, 10, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+                ctx.beginPath();
+                ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+                ctx.fillStyle = '#FFFF00'; 
+                ctx.fill();
+            } else if (type === 'saturn') {
+                ctx.beginPath();
+                ctx.arc(cx, cy, 10, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.strokeStyle = '#FFFFFF';
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.ellipse(cx, cy, 22, 6, Math.PI / -6, 0, Math.PI * 2);
+                ctx.stroke();
+            } else if (type === 'orb') {
+                const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, 30);
+                grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+                grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+                ctx.fillStyle = grad;
+                ctx.beginPath();
+                ctx.arc(cx, cy, 30, 0, Math.PI * 2);
+                ctx.fill();
+            } else if (type === 'star') {
+                ctx.beginPath();
+                for(let i=0; i<5; i++){
+                    ctx.lineTo(Math.cos((18+i*72)/180*Math.PI)*20+cx,
+                               -Math.sin((18+i*72)/180*Math.PI)*20+cy);
+                    ctx.lineTo(Math.cos((54+i*72)/180*Math.PI)*8+cx,
+                               -Math.sin((54+i*72)/180*Math.PI)*8+cy);
+                }
+                ctx.fill();
+            }
+
+            const texture = new THREE.CanvasTexture(canvas);
+            return texture;
+        }
+
+        const shapeTypes = ['heart', 'flower', 'saturn', 'orb', 'star'];
+        const textures = shapeTypes.map(t => createTexture(t));
+
+        // --- 3. THREE.JS SETUP ---
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x000000, 0.001);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = 50;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // --- 4. PARTICLE SYSTEM ---
+        // Using adjusted particle count
+        const geometry = new THREE.BufferGeometry();
+        const positions = new Float32Array(config.particleCount * 3);
+        const velocities = new Float32Array(config.particleCount * 3);
+        const colors = new Float32Array(config.particleCount * 3);
+
+        for (let i = 0; i < config.particleCount; i++) {
+            positions[i * 3] = (Math.random() - 0.5) * 100;
+            positions[i * 3 + 1] = (Math.random() - 0.5) * 100;
+            positions[i * 3 + 2] = (Math.random() - 0.5) * 100;
+
+            velocities[i * 3] = (Math.random() - 0.5);
+            velocities[i * 3 + 1] = (Math.random() - 0.5);
+            velocities[i * 3 + 2] = (Math.random() - 0.5);
+        }
+
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+        const material = new THREE.PointsMaterial({
+            size: 2.5,
+            map: textures[0],
+            transparent: true,
+            opacity: 0.8,
+            vertexColors: true,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending
+        });
+
+        const particles = new THREE.Points(geometry, material);
+        scene.add(particles);
+
+        // --- 5. ANIMATION LOOP ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            state.hue += config.colorSpeed;
+            if(state.hue > 1) state.hue = 0;
+
+            const posAttr = particles.geometry.attributes.position;
+            const colAttr = particles.geometry.attributes.color;
+
+            let currentSpeed = config.baseSpeed;
+            if (state.gesture === 'open') currentSpeed = config.explodeSpeed;
+            if (state.gesture === 'closed') currentSpeed = 0.05; 
+
+            for (let i = 0; i < config.particleCount; i++) {
+                const ix = i * 3;
+                
+                if (state.isHandDetected) {
+                    const dx = state.handPosition.x - posAttr.array[ix];
+                    const dy = state.handPosition.y - posAttr.array[ix+1];
+                    const dz = state.handPosition.z - posAttr.array[ix+2];
+                    
+                    if (state.gesture === 'closed') {
+                        velocities[ix] += dx * 0.001;
+                        velocities[ix+1] += dy * 0.001;
+                        velocities[ix+2] += dz * 0.001;
+                    } else {
+                         velocities[ix] += dx * 0.0002;
+                         velocities[ix+1] += dy * 0.0002;
+                         velocities[ix+2] += dz * 0.0002;
+                    }
+                }
+
+                posAttr.array[ix] += velocities[ix] * currentSpeed;
+                posAttr.array[ix+1] += velocities[ix+1] * currentSpeed;
+                posAttr.array[ix+2] += velocities[ix+2] * currentSpeed;
+
+                const pColor = new THREE.Color().setHSL((state.hue + (i * 0.001)) % 1, 0.8, 0.5);
+                colAttr.array[ix] = pColor.r;
+                colAttr.array[ix+1] = pColor.g;
+                colAttr.array[ix+2] = pColor.b;
+
+                // Reset bounds (Loop particles)
+                if (Math.abs(posAttr.array[ix]) > 60 || Math.abs(posAttr.array[ix+1]) > 60 || Math.abs(posAttr.array[ix+2]) > 60) {
+                    if(state.isHandDetected) {
+                        posAttr.array[ix] = state.handPosition.x + (Math.random()-0.5)*5;
+                        posAttr.array[ix+1] = state.handPosition.y + (Math.random()-0.5)*5;
+                        posAttr.array[ix+2] = state.handPosition.z + (Math.random()-0.5)*5;
+                    } else {
+                        posAttr.array[ix] = (Math.random() - 0.5) * 50;
+                        posAttr.array[ix+1] = (Math.random() - 0.5) * 50;
+                        posAttr.array[ix+2] = (Math.random() - 0.5) * 50;
+                    }
+                    velocities[ix] = (Math.random() - 0.5);
+                    velocities[ix+1] = (Math.random() - 0.5);
+                    velocities[ix+2] = (Math.random() - 0.5);
+                }
+            }
+
+            posAttr.needsUpdate = true;
+            colAttr.needsUpdate = true;
+            renderer.render(scene, camera);
+        }
+
+        animate();
+
+        // --- 6. MEDIAPIPE HAND TRACKING & CAMERA SETUP (Optimized for Mobile) ---
+        const videoElement = document.getElementById('input_video');
+        const permissionStatus = document.getElementById('permission-status');
+
+        function onResults(results) {
+            // ... (Gesture detection logic remains the same)
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                state.isHandDetected = true;
+                const landmarks = results.multiHandLandmarks[0];
+
+                // 1. Calculate Hand Position (Centroid roughly)
+                const x = (0.5 - landmarks[9].x) * 100; 
+                const y = (0.5 - landmarks[9].y) * 80; 
+                state.handPosition.set(x, y, 0); 
+
+                // 2. Gesture Detection
+                const thumbTip = landmarks[4];
+                const indexTip = landmarks[8];
+                const distance = Math.sqrt(
+                    Math.pow(thumbTip.x - indexTip.x, 2) + 
+                    Math.pow(thumbTip.y - indexTip.y, 2)
+                );
+
+                const tipY_Avg = (landmarks[8].y + landmarks[12].y + landmarks[16].y + landmarks[20].y) / 4;
+                const isFist = (tipY_Avg > landmarks[5].y); 
+
+                if (distance < 0.05) {
+                    if (!state.pinchTriggered) {
+                        state.currentShapeIndex = (state.currentShapeIndex + 1) % shapeTypes.length;
+                        material.map = textures[state.currentShapeIndex];
+                        document.getElementById('shape-name').innerText = shapeTypes[state.currentShapeIndex];
+                        state.pinchTriggered = true;
+                    }
+                    state.gesture = 'pinch';
+                } else {
+                    state.pinchTriggered = false;
+                    state.gesture = isFist ? 'closed' : 'open';
+                }
+
+            } else {
+                state.isHandDetected = false;
+            }
+        }
+
+        const hands = new Hands({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+        }});
+
+        hands.setOptions({
+            maxNumHands: 1,
+            // Model Complexity 0 is faster, often better for mobile
+            modelComplexity: 0, 
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        hands.onResults(onResults);
+
+        async function setupCamera() {
+            permissionStatus.style.display = 'block'; 
+            try {
+                // Use explicit constraints optimized for mobile front camera and low resolution
+                const stream = await navigator.mediaDevices.getUserMedia({ 
+                    video: {
+                        facingMode: 'user', // Request front camera
+                        width: { ideal: 160 },
+                        height: { ideal: 120 }
+                    }
+                });
+                
+                permissionStatus.style.display = 'none';
+                videoElement.srcObject = stream;
+
+                await new Promise((resolve) => {
+                    videoElement.onloadedmetadata = resolve;
+                });
+                
+                videoElement.play();
+
+                const cameraUtils = new Camera(videoElement, {
+                    onFrame: async () => {
+                        await hands.send({image: videoElement});
+                    },
+                    // Ensure MediaPipe uses the low resolution we requested
+                    width: 160,
+                    height: 120
+                });
+
+                cameraUtils.start();
+
+            } catch (error) {
+                console.error('Error accessing camera:', error);
+                permissionStatus.innerHTML = `
+                    <p>🛑 **Camera Access Denied/Error** 🛑</p>
+                    <p>Reason: ${error.name}</p>
+                    <p>On mobile, ensure you are running this page from a secure web address (HTTPS) or a local server.</p>
+                `;
+                permissionStatus.style.background = 'rgba(139, 0, 0, 0.9)';
+            }
+        }
+
+        setupCamera();
+
+        // Handle Resize
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
